@@ -1,0 +1,13 @@
+.DS_Store
+dist/
+**/dist/
+mac/.build/
+firmware/build/
+firmware/build-ext/
+bin/
+obj/
+*.user
+__pycache__/
+*.pyc
+windows/tests/*.log
+firmware/*/build/

@@ -1,0 +1,21 @@
+Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
+https://creativecommons.org/licenses/by-nc/4.0/
+
+This project is an adaptation of "WiFi Remote Display ADV" by Engineer Zeloksa
+(https://github.com/Zeloksa/WiFi-Remote-Display-ADV), licensed under CC BY-NC 4.0.
+
+Changes: re-implemented the host for macOS (Swift) and Windows (C#), rewrote and extended the
+Cardputer firmware (remote keyboard/mouse control, code pairing, signed control packets,
+console, quick actions, Claude mode, USB HID mode, adaptive screen layout), and added the
+Wi-Fi extender firmware and Web Remote.
+
+You are free to:
+- Share: copy and redistribute the material in any medium or format
+- Adapt: remix, transform, and build upon the material
+
+Under the following terms:
+- Attribution: give appropriate credit (Zeloksa for the original work, and this project),
+  provide a link to the license, and indicate if changes were made.
+- NonCommercial: you may not use the material for commercial purposes.
+
+Full legal text: https://creativecommons.org/licenses/by-nc/4.0/legalcode

@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Web Remote</title>
+<style>
+  :root { color-scheme: dark; --bg:#0d0f12; --panel:rgba(22,25,30,.92); --fg:#e8eaed; --dim:#9aa0a6; --acc:#4c8dff; --err:#ff6b6b; --ok:#3ecf8e; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow:hidden; }
+  #screen { position:fixed; inset:0; width:100%; height:100%; display:block; outline:none; cursor:pointer; touch-action:none; }
+  body.locked #screen, body.direct #screen { cursor:none; }
+  body.direct #screen { cursor:crosshair; }
+  #bar { position:fixed; top:0; left:0; right:0; display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:5px 8px; background:var(--panel); border-bottom:1px solid #2a2e35; z-index:5; transition:transform .2s; }
+  body.locked #bar { transform:translateY(-100%); }
+  #bar button, #bar select { background:#2a2f37; color:var(--fg); border:1px solid #3a404a; border-radius:5px; padding:3px 7px; font:inherit; cursor:pointer; }
+  #bar button:hover:not(:disabled) { background:#353b45; }
+  #bar button:disabled { opacity:.45; cursor:help; }
+  #bar label { display:flex; align-items:center; gap:3px; color:var(--dim); white-space:nowrap; }
+  #bar .sep { width:1px; height:18px; background:#3a404a; }
+  #hint { color:var(--fg); font-weight:600; white-space:nowrap; }
+  #stats { margin-left:auto; color:var(--dim); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  #dot { width:9px; height:9px; border-radius:50%; background:#777; flex:none; }
+  #dot.on { background:var(--ok); } #dot.off { background:var(--err); }
+  #overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; z-index:10; background:rgba(13,15,18,.94); }
+  #overlay.hidden { display:none; }
+  .card { width:min(340px, 92vw); background:#171a1f; border:1px solid #2a2e35; border-radius:12px; padding:22px; text-align:center; }
+  .card h1 { margin:0 0 4px; font-size:20px; } .card p { color:var(--dim); margin:0 0 14px; }
+  #code { width:100%; font-size:28px; letter-spacing:8px; text-align:center; padding:8px; border-radius:8px; border:1px solid #3a404a; background:#0d0f12; color:var(--fg); }
+  #loginBtn { margin-top:12px; width:100%; padding:10px; font-size:15px; border:0; border-radius:8px; background:var(--acc); color:white; cursor:pointer; }
+  #loginBtn:disabled { opacity:.5; }
+  #loginErr { color:var(--err); min-height:18px; margin-top:10px; }
+  #busy { color:var(--dim); }
+  #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--panel); border:1px solid #3a404a; padding:8px 14px; border-radius:8px; z-index:20; opacity:0; transition:opacity .25s; pointer-events:none; max-width:90vw; text-align:center; }
+  #toast.show { opacity:1; }
+  #pasteSink { position:fixed; left:-1000px; top:0; width:10px; height:10px; opacity:0; }
+  .help { color:var(--dim); font-size:11px; margin-top:12px; text-align:left; }
+</style>
+</head>
+<body>
+<canvas id="screen" tabindex="0" aria-label="Remote screen"></canvas>
+
+<div id="bar">
+  <span id="dot" title="Connection"></span>
+  <span id="hint">Click picture to control · Esc to release</span>
+  <span class="sep"></span>
+  <button id="fsBtn" title="Fullscreen (in fullscreen over https/localhost the browser can also capture more keys)">⛶ Fullscreen</button>
+  <label title="Which Windows monitor to show">Monitor <select id="monSel"></select></label>
+  <label title="JPEG quality: lower = faster on slow Wi-Fi">Quality <select id="qSel">
+    <option value="40">Low</option><option value="60">Medium</option><option value="75" selected>High</option><option value="90">Max</option></select></label>
+  <label title="Frame-rate cap. The stream also adapts to the Wi-Fi speed automatically.">FPS <select id="fpsSel">
+    <option>5</option><option>10</option><option>15</option><option>20</option><option selected>30</option><option>60</option></select></label>
+  <label title="Maximum picture width sent by the PC">Size <select id="sizeSel">
+    <option value="960">960</option><option value="1280">1280</option><option value="1600">1600</option><option value="1920" selected>1920</option><option value="2560">2560</option><option value="0">Native</option></select></label>
+  <label title="Mouse speed while the pointer is locked">Speed <select id="spdSel">
+    <option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+  <span class="sep"></span>
+  <label title="Map Cmd to Ctrl (Cmd+C → Ctrl+C) and Option to Alt. Cmd+Tab, Cmd+Q, Cmd+W(outside fullscreen) and Cmd+Space are taken by macOS/the browser and cannot be sent."><input type="checkbox" id="macChk"> Mac shortcuts → Ctrl</label>
+  <label title="ON: clicking the picture locks (hides) your mouse and sends relative movement. OFF: direct mode — the PC cursor follows your pointer on the picture."><input type="checkbox" id="lockChk"> Lock mouse</label>
+  <span class="sep"></span>
+  <button id="winBtn" title="Press the Windows key">⊞ Win</button>
+  <button id="escBtn" title="Send Esc (Esc on your keyboard releases the mouse lock instead)">Esc</button>
+  <select id="comboSel" title="Send a key combination">
+    <option value="">Keys…</option>
+    <option value="ControlLeft+ShiftLeft+Escape">Ctrl+Shift+Esc (Task Manager)</option>
+    <option value="AltLeft+Tab">Alt+Tab</option>
+    <option value="AltLeft+F4">Alt+F4</option>
+    <option value="MetaLeft+KeyD">Win+D (desktop)</option>
+    <option value="MetaLeft+KeyL">Win+L (lock)</option>
+    <option value="MetaLeft+Tab">Win+Tab</option>
+    <option value="PrintScreen">PrintScreen</option>
+    <option value="MetaLeft+ShiftLeft+KeyS">Win+Shift+S (snip)</option>
+  </select>
+  <button id="cadBtn" disabled title="Ctrl+Alt+Del is not possible: Windows only accepts it from a real keyboard (Secure Attention Sequence). Use Keys… → Ctrl+Shift+Esc for Task Manager.">Ctrl+Alt+Del</button>
+  <button id="pasteBtn" title="Type your clipboard text on the PC (also Cmd+Shift+V while controlling)">Paste text</button>
+  <span id="stats">–</span>
+</div>
+
+<div id="overlay">
+  <div class="card" id="loginCard">
+    <h1>Web Remote</h1>
+    <p>Enter the access code shown on the PC.</p>
+    <form id="loginForm" autocomplete="off">
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="••••••" autofocus>
+      <button id="loginBtn" type="submit">Connect</button>
+    </form>
+    <div id="loginErr"></div>
+    <div class="help">Click the picture to control the PC (mouse is locked), press Esc to release it. Plain HTTP on your local network — the hotspot's Wi-Fi password and this code are the protection.</div>
+  </div>
+  <div class="card" id="busyCard" style="display:none"><h1>Web Remote</h1><p id="busy">Connecting…</p></div>
+</div>
+<div id="toast"></div>
+<textarea id="pasteSink" tabindex="-1" aria-hidden="true"></textarea>
+
+<script>
+"use strict";
+(() => {
+const $ = id => document.getElementById(id);
+const canvas = $('screen'), ctx2d = canvas.getContext('2d');
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('wr.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('wr.' + k, JSON.stringify(v)); } catch {} },
+};
+const S = {
+  ws: null, open: false, locked: false, endReason: null, retry: 500, retryTimer: 0,
+  mac: store.get('mac', true), lockMode: store.get('lock', true), speed: store.get('speed', 1),
+  monitors: [], monitor: 0, srcW: 0, srcH: 0, bmp: null, rect: { x: 0, y: 0, w: 1, h: 1 },
+  pressed: new Map(),        // browser code -> sent code
+  buttons: new Set(),        // mouse buttons sent down
+  mx: 0, my: 0, mFlush: 0,   // relative-move accumulator
+  wx: 0, wy: 0, wFlush: 0,   // wheel accumulator
+  absPending: null, absTimer: 0,
+  frames: 0, bytes: 0, rtt: null, srvFps: 0, lastStats: performance.now(),
+  pasteArmed: 0,
+};
+
+// ---------- UI helpers ----------
+let toastTimer = 0;
+function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms); }
+function showLogin(msg) {
+  $('overlay').classList.remove('hidden'); $('loginCard').style.display = ''; $('busyCard').style.display = 'none';
+  $('loginErr').textContent = msg || ''; $('code').value = ''; setTimeout(() => $('code').focus(), 50);
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+function showBusy(msg) { $('overlay').classList.remove('hidden'); $('loginCard').style.display = 'none'; $('busyCard').style.display = ''; $('busy').textContent = msg; }
+function hideOverlay() { $('overlay').classList.add('hidden'); }
+function setDot(state) { $('dot').className = state; }
+function updateHint() {
+  const h = $('hint');
+  if (!S.open) h.textContent = 'Not connected';
+  else if (S.locked) h.textContent = 'Controlling — Esc to release';
+  else if (!S.lockMode) h.textContent = document.activeElement === canvas ? 'Direct mode — controlling (click outside picture to stop)' : 'Direct mode — click picture to control';
+  else h.textContent = 'Click picture to control · Esc to release';
+  document.body.classList.toggle('locked', S.locked);
+  document.body.classList.toggle('direct', !S.lockMode && document.activeElement === canvas);
+}
+
+// ---------- settings controls ----------
+$('macChk').checked = S.mac; $('lockChk').checked = S.lockMode;
+$('qSel').value = String(store.get('quality', 75)); $('fpsSel').value = String(store.get('fps', 30));
+$('sizeSel').value = String(store.get('maxWidth', 1920)); $('spdSel').value = String(S.speed);
+$('macChk').onchange = e => { releaseAll(); S.mac = e.target.checked; store.set('mac', S.mac); canvas.focus(); };
+$('lockChk').onchange = e => { S.lockMode = e.target.checked; store.set('lock', S.lockMode); if (S.lockMode === false && document.pointerLockElement) document.exitPointerLock(); updateHint(); };
+$('spdSel').onchange = e => { S.speed = +e.target.value; store.set('speed', S.speed); };
+for (const [id, key] of [['qSel', 'quality'], ['fpsSel', 'fps'], ['sizeSel', 'maxWidth']])
+  $(id).onchange = e => { store.set(key, +e.target.value); sendSettings(); };
+$('monSel').onchange = e => send({ t: 'set', monitor: +e.target.value });
+function sendSettings() { send({ t: 'set', quality: +$('qSel').value, fps: +$('fpsSel').value, maxWidth: +$('sizeSel').value }); }
+// Toolbar controls must not keep keyboard focus (keys typed afterwards should go to the PC).
+for (const el of document.querySelectorAll('#bar button, #bar select, #bar input'))
+  el.addEventListener('change', () => setTimeout(() => el.blur(), 0));
+
+// ---------- login ----------
+$('loginForm').onsubmit = async e => {
+  e.preventDefault();
+  const code = $('code').value.trim(); if (!code) return;
+  $('loginBtn').disabled = true; $('loginErr').textContent = '';
+  try {
+    const r = await fetch('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }), credentials: 'same-origin' });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { S.endReason = null; connect(); }
+    else if (r.status === 429) $('loginErr').textContent = `Too many wrong codes — locked for ${j.retryAfter || 60} s.`;
+    else if (r.status === 401) $('loginErr').textContent = `Wrong access code.` + (j.remaining ? ` ${j.remaining} tries left.` : '');
+    else $('loginErr').textContent = j.error || `Error ${r.status}`;
+  } catch { $('loginErr').textContent = 'Cannot reach the PC.'; }
+  $('loginBtn').disabled = false;
+};
+async function isAuthed() {
+  try { const r = await fetch('/api/state', { credentials: 'same-origin', cache: 'no-store' }); return (await r.json()).authed === true; }
+  catch { return null; } // unreachable
+}
+
+// ---------- connection ----------
+function send(o) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(o)); }
+function connect() {
+  clearTimeout(S.retryTimer);
+  if (S.ws) { try { S.ws.onclose = null; S.ws.close(); } catch {} }
+  showBusy('Connecting…');
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.binaryType = 'blob'; S.ws = ws;
+  ws.onopen = () => { S.open = true; S.retry = 500; setDot('on'); hideOverlay(); sendSettings(); updateHint(); };
+  ws.onmessage = ev => {
+    if (typeof ev.data !== 'string') { onFrame(ev.data); return; }
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.t === 'hello') onHello(m);
+    else if (m.t === 'stats') S.srvFps = m.fps;
+    else if (m.t === 'pong') S.rtt = performance.now() - m.ts;
+    else if (m.t === 'takenover' || m.t === 'disconnected') S.endReason = m.t;
+  };
+  ws.onclose = async () => {
+    const wasOpen = S.open; S.open = false; S.ws = null; setDot('off'); clearPressed(); updateHint();
+    if (document.pointerLockElement) document.exitPointerLock();
+    if (S.endReason === 'takenover') { showLogin('Another device logged in and took over control.'); return; }
+    if (S.endReason === 'disconnected') { showLogin('Disconnected by the PC. Enter the code to reconnect.'); return; }
+    const authed = await isAuthed();
+    if (authed === false) { showLogin(wasOpen ? 'Session ended — enter the code again.' : ''); return; }
+    showBusy(authed === null ? 'PC not reachable — retrying…' : 'Connection lost — reconnecting…');
+    S.retryTimer = setTimeout(connect, S.retry); S.retry = Math.min(S.retry * 2, 5000);
+  };
+}
+function onHello(m) {
+  S.monitors = m.monitors || []; S.monitor = m.monitor;
+  const sel = $('monSel'); sel.innerHTML = '';
+  S.monitors.forEach((mo, i) => { const o = document.createElement('option'); o.value = mo.index; o.textContent = `${i + 1}: ${mo.width}×${mo.height}${mo.primary ? ' (main)' : ''}`; sel.appendChild(o); });
+  sel.value = String(m.monitor);
+  const cur = S.monitors.find(x => x.index === m.monitor); if (cur) { S.srcW = cur.width; S.srcH = cur.height; }
+}
+setInterval(() => send({ t: 'ping', ts: performance.now() }), 2000);
+
+// ---------- frames ----------
+async function onFrame(blob) {
+  S.frames++; S.bytes += blob.size;
+  try {
+    const bmp = await createImageBitmap(blob);
+    if (S.bmp) S.bmp.close();
+    S.bmp = bmp; draw();
+  } catch (e) { /* corrupt frame: skip */ }
+  send({ t: 'ack' }); // flow control: the PC sends the next frame only after this
+}
+function draw() {
+  const dpr = window.devicePixelRatio || 1, W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  ctx2d.fillStyle = '#000'; ctx2d.fillRect(0, 0, W, H);
+  const b = S.bmp; if (!b) return;
+  const s = Math.min(W / b.width, H / b.height), w = b.width * s, h = b.height * s, x = (W - w) / 2, y = (H - h) / 2;
+  ctx2d.imageSmoothingEnabled = true; ctx2d.imageSmoothingQuality = 'high';
+  ctx2d.drawImage(b, x, y, w, h);
+  S.rect = { x: x / dpr, y: y / dpr, w: w / dpr, h: h / dpr };
+  if (!S.srcW) { S.srcW = b.width; S.srcH = b.height; }
+}
+addEventListener('resize', draw);
+setInterval(() => {
+  const now = performance.now(), dt = (now - S.lastStats) / 1000; S.lastStats = now;
+  const fps = S.frames / dt, kbps = S.bytes * 8 / 1000 / dt; S.frames = 0; S.bytes = 0;
+  $('stats').textContent = S.open ? `${fps.toFixed(0)} fps · ${kbps >= 1000 ? (kbps / 1000).toFixed(1) + ' Mbps' : kbps.toFixed(0) + ' kbps'} · ${S.rtt == null ? '–' : S.rtt.toFixed(0) + ' ms'}` : 'offline';
+}, 1000);
+
+// ---------- mouse ----------
+function controlling() { return S.open && (S.locked || (!S.lockMode && document.activeElement === canvas)); }
+function inPicture(cx, cy) { const r = S.rect; return cx >= r.x && cy >= r.y && cx < r.x + r.w && cy < r.y + r.h; }
+function norm(cx, cy) { const r = S.rect; return { x: Math.min(1, Math.max(0, (cx - r.x) / r.w)), y: Math.min(1, Math.max(0, (cy - r.y) / r.h)) }; }
+function sendAbs(cx, cy) {
+  S.absPending = norm(cx, cy);
+  if (!S.absTimer) S.absTimer = setTimeout(() => { S.absTimer = 0; if (S.absPending) { send({ t: 'ma', ...S.absPending }); S.absPending = null; } }, 16);
+}
+function flushAbsNow() { clearTimeout(S.absTimer); S.absTimer = 0; if (S.absPending) { send({ t: 'ma', ...S.absPending }); S.absPending = null; } }
+function lockPointer() {
+  try {
+    const p = canvas.requestPointerLock({ unadjustedMovement: true });
+    if (p && p.catch) p.catch(() => { const p2 = canvas.requestPointerLock(); if (p2 && p2.catch) p2.catch(() => toast('Mouse lock refused by the browser — untick "Lock mouse" to use direct mode.')); });
+  } catch { canvas.requestPointerLock(); }
+}
+function flushMove() {
+  S.mFlush = 0;
+  const dx = Math.trunc(S.mx), dy = Math.trunc(S.my);
+  if (dx || dy) { S.mx -= dx; S.my -= dy; send({ t: 'mm', dx, dy }); }
+}
+canvas.addEventListener('mousedown', e => {
+  e.preventDefault();
+  if (!S.open) return;
+  if (S.lockMode && !S.locked) { canvas.focus(); lockPointer(); return; } // first click only grabs the mouse
+  if (!S.lockMode) { canvas.focus(); updateHint(); if (!inPicture(e.clientX, e.clientY)) return; S.absPending = norm(e.clientX, e.clientY); flushAbsNow(); }
+  flushMove();
+  S.buttons.add(e.button); send({ t: 'mb', b: e.button, down: true });
+});
+addEventListener('mouseup', e => {
+  if (!S.buttons.has(e.button)) return;
+  if (!S.lockMode) { if (inPicture(e.clientX, e.clientY)) S.absPending = norm(e.clientX, e.clientY); flushAbsNow(); } else flushMove();
+  S.buttons.delete(e.button); send({ t: 'mb', b: e.button, down: false });
+});
+addEventListener('mousemove', e => {
+  if (S.locked) {
+    // Scale so moving N px over the picture moves the PC cursor N px *in the picture*.
+    const k = (S.srcW && S.rect.w ? S.srcW / S.rect.w : 1) * S.speed;
+    S.mx += e.movementX * k; S.my += e.movementY * k;
+    if (!S.mFlush) S.mFlush = setTimeout(flushMove, 8);
+  } else if (!S.lockMode && S.open && document.activeElement === canvas && inPicture(e.clientX, e.clientY)) {
+    sendAbs(e.clientX, e.clientY);
+  }
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('auxclick', e => e.preventDefault());
+canvas.addEventListener('wheel', e => {
+  if (!controlling()) return;
+  e.preventDefault();
+  const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 400 : 1.2; // -> Windows units (120 per notch)
+  S.wx += e.deltaX * k; S.wy += -e.deltaY * k;
+  if (!S.wFlush) S.wFlush = setTimeout(() => {
+    S.wFlush = 0; const dx = Math.trunc(S.wx), dy = Math.trunc(S.wy);
+    if (dx || dy) { S.wx -= dx; S.wy -= dy; send({ t: 'wh', dx, dy }); }
+  }, 16);
+}, { passive: false });
+document.addEventListener('pointerlockchange', () => {
+  const was = S.locked; S.locked = document.pointerLockElement === canvas;
+  if (was && !S.locked) releaseAll();
+  if (S.locked) toast('Controlling the PC — press Esc to release the mouse', 1800);
+  updateHint();
+});
+document.addEventListener('pointerlockerror', () => toast('Mouse lock not available — untick "Lock mouse" for direct mode.'));
+canvas.addEventListener('focus', updateHint);
+canvas.addEventListener('blur', () => { if (!S.lockMode) releaseAll(); updateHint(); });
+
+// Touch (tablets/phones): tap = left click at that point, drag = move with button held.
+canvas.addEventListener('touchstart', e => { if (!S.open) return; e.preventDefault(); const t = e.changedTouches[0]; if (!inPicture(t.clientX, t.clientY)) return; S.absPending = norm(t.clientX, t.clientY); flushAbsNow(); S.buttons.add(0); send({ t: 'mb', b: 0, down: true }); }, { passive: false });
+canvas.addEventListener('touchmove', e => { if (!S.open) return; e.preventDefault(); const t = e.changedTouches[0]; sendAbs(t.clientX, t.clientY); }, { passive: false });
+canvas.addEventListener('touchend', e => { if (!S.open) return; e.preventDefault(); flushAbsNow(); if (S.buttons.delete(0)) send({ t: 'mb', b: 0, down: false }); }, { passive: false });
+
+// ---------- keyboard ----------
+const MODS = new Set(['ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
+function mapCode(code) {
+  if (code === 'OSLeft') code = 'MetaLeft'; else if (code === 'OSRight') code = 'MetaRight';
+  if (S.mac) { if (code === 'MetaLeft') return 'ControlLeft'; if (code === 'MetaRight') return 'ControlRight'; }
+  return code;
+}
+function modsOf(e) {
+  return { ctrl: e.ctrlKey || (S.mac && e.metaKey), shift: e.shiftKey, alt: e.altKey, meta: !S.mac && e.metaKey };
+}
+function keyMsg(code, down, m) { send({ t: 'key', code, down, ctrl: !!m.ctrl, shift: !!m.shift, alt: !!m.alt, meta: !!m.meta }); }
+function releaseKey(bcode) { const c = S.pressed.get(bcode); if (c === undefined) return; S.pressed.delete(bcode); keyMsg(c, false, {}); }
+function clearPressed() { S.pressed.clear(); S.buttons.clear(); }
+function releaseAll() {
+  flushMove(); S.pressed.clear();
+  for (const b of S.buttons) send({ t: 'mb', b, down: false });
+  S.buttons.clear(); send({ t: 'release' });
+}
+addEventListener('keydown', e => {
+  if (!controlling()) return;
+  if (e.isComposing || e.code === '' || e.code === 'Unidentified') return;
+  // Cmd/Ctrl+Shift+V: type the Mac clipboard on the PC.
+  if (e.code === 'KeyV' && e.shiftKey && (e.metaKey || e.ctrlKey)) { armPaste(); return; }
+  // Esc while the mouse is locked belongs to the browser (it releases the lock) unless the keyboard is locked.
+  if (e.code === 'Escape' && S.locked && !S.kbLocked) return;
+  e.preventDefault(); e.stopPropagation();
+  const code = mapCode(e.code);
+  S.pressed.set(e.code, code);
+  keyMsg(code, true, modsOf(e));
+}, true);
+addEventListener('keyup', e => {
+  if (!S.pressed.has(e.code)) return;
+  e.preventDefault();
+  releaseKey(e.code);
+  // macOS browsers do not deliver keyup for other keys while Cmd is held (Cmd+C: no keyup for C).
+  // When Cmd goes up, release every non-modifier key still marked pressed.
+  if (e.code === 'MetaLeft' || e.code === 'MetaRight' || e.key === 'Meta')
+    for (const k of [...S.pressed.keys()]) if (!MODS.has(k)) releaseKey(k);
+}, true);
+addEventListener('blur', () => { if (S.open) releaseAll(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && S.open) releaseAll(); });
+
+function tap(codes) {
+  const list = codes.split('+');
+  for (const c of list) keyMsg(c, true, {});
+  for (const c of list.slice().reverse()) keyMsg(c, false, {});
+}
+$('winBtn').onclick = () => { tap('MetaLeft'); canvas.focus(); };
+$('escBtn').onclick = () => { tap('Escape'); canvas.focus(); };
+$('comboSel').onchange = e => { if (e.target.value) tap(e.target.value); e.target.value = ''; canvas.focus(); };
+
+// ---------- paste ----------
+function sendText(text) {
+  if (!text) { toast('Clipboard is empty'); return; }
+  releaseAll(); send({ t: 'text', s: text }); toast(`Typed ${text.length} characters on the PC`);
+}
+async function pasteFromClipboard() {
+  if (navigator.clipboard && navigator.clipboard.readText) {
+    try { sendText(await navigator.clipboard.readText()); return; } catch {}
+  }
+  const t = prompt('Text to type on the PC (paste it here):'); if (t) sendText(t);
+}
+$('pasteBtn').onclick = () => { pasteFromClipboard(); };
+function armPaste() {
+  // Let the browser perform its native paste into a hidden textarea: the 'paste' event carries
+  // the clipboard even over plain http (where navigator.clipboard is unavailable).
+  const ta = $('pasteSink'); ta.value = ''; S.pasteArmed = performance.now(); ta.focus();
+  setTimeout(() => {
+    if (S.pasteArmed) { S.pasteArmed = 0; if (!S.lockMode) canvas.focus(); pasteFromClipboard(); }
+  }, 400);
+}
+document.addEventListener('paste', e => {
+  if (!S.pasteArmed) return;
+  e.preventDefault(); S.pasteArmed = 0;
+  sendText(e.clipboardData ? e.clipboardData.getData('text/plain') : '');
+  canvas.focus();
+});
+
+// ---------- fullscreen + keyboard lock ----------
+$('fsBtn').onclick = () => {
+  const d = document, el = d.documentElement;
+  if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+  else (el.requestFullscreen || el.webkitRequestFullscreen).call(el);
+  $('fsBtn').blur();
+};
+function onFs() {
+  const fs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  if (fs) {
+    if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().then(() => { S.kbLocked = true; toast('Fullscreen: keyboard captured (hold Esc to exit)'); }).catch(() => {});
+    else toast('Fullscreen. (Keyboard lock needs https — Cmd+Tab / Cmd+Q stay with the Mac.)');
+  } else { S.kbLocked = false; if (navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock(); }
+  setTimeout(draw, 50);
+}
+document.addEventListener('fullscreenchange', onFs);
+document.addEventListener('webkitfullscreenchange', onFs);
+
+// ---------- start ----------
+updateHint();
+(async () => { const a = await isAuthed(); if (a) connect(); else showLogin(a === null ? 'Cannot reach the PC.' : ''); })();
+window.__wr = S; // for debugging
+})();
+</script>
+</body>
+</html>
